@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "MangaTek"
-    versionCode = 14
+    versionCode = 16
     contentWarning = ContentWarning.SAFE
     libVersion = "1.6"
 
