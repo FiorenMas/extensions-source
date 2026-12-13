@@ -7,17 +7,17 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.TURNSTILE_AREA
 import keiyoushi.utils.WebViewScope
 import keiyoushi.utils.getPreferencesLazy
@@ -85,9 +85,9 @@ abstract class LunarAnime :
         return chain.proceed(request.newBuilder().header(AUTHORIZATION, token).build())
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", SortFilter.POPULAR)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", SortFilter.POPULAR)
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = API_URL.toHttpUrl().newBuilder().apply {
             addPathSegments("api/manga/recent")
             addQueryParameter("page", page.toString())
@@ -153,10 +153,10 @@ abstract class LunarAnime :
         if (segments.size < 2 || segments[0] != "manga") return null
 
         val manga = SManga.create().apply { this.url = "/manga/${segments[1]}" }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -164,11 +164,10 @@ abstract class LunarAnime :
     ): SMangaUpdate {
         val slug = manga.url.substringAfterLast("/")
 
-        return coroutineScope {
-            val details = async { if (fetchDetails) fetchMangaDetails(slug) else manga }
-            val chapterList = async { if (fetchChapters) fetchChapterList(slug) else chapters }
-            SMangaUpdate(manga = details.await(), chapters = chapterList.await())
-        }
+        return SMangaUpdate(
+            manga = { if (fetchDetails) fetchMangaDetails(slug) else manga },
+            chapters = { if (fetchChapters) fetchChapterList(slug) else chapters },
+        )
     }
 
     private suspend fun fetchMangaDetails(slug: String): SManga {
@@ -182,7 +181,7 @@ abstract class LunarAnime :
 
     override val supportsRelatedMangas = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
         val url = API_URL.toHttpUrl().newBuilder()
             .addPathSegments("api/manga")
             .addPathSegment(manga.url.substringAfterLast("/"))
@@ -433,10 +432,10 @@ abstract class LunarAnime :
     )
 
     companion object {
-        private const val API_HOST = "api.lunarx.to"
+        private const val API_HOST = "api.lunarx.cz"
         private const val API_URL = "https://$API_HOST"
         private const val LOGIN_MESSAGE = "Log in via WebView to read chapters"
-        private const val CDN_HOST = "vault.lunarx.to"
+        private const val CDN_HOST = "vault.lunarx.cz"
         private const val READER_SCRIPT = "/assets/lunar-reader.js"
         private val TAB_TIMEOUT = 24.hours
         private val IDLE_TIMEOUT = 30.minutes

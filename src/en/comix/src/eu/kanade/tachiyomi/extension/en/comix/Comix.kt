@@ -9,10 +9,6 @@ import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.lib.cronet.cronet
 import keiyoushi.network.Fetch
@@ -20,7 +16,12 @@ import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.asJsoup
 import keiyoushi.utils.booleanOrNull
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
@@ -72,6 +73,10 @@ abstract class Comix :
 
     private val captchaMutex = Mutex()
     private val captchaSolves = AtomicInteger()
+
+    override suspend fun fetchBaseUrls(client: OkHttpClient): List<String> = client.get(HUB_URL, Fetch.DOCUMENT).asJsoup()
+        .select("section[aria-labelledby=domains-title] a[href^=https://]")
+        .map { it.absUrl("href") }
 
     override fun OkHttpClient.Builder.configureClient() = addInterceptor(::altHostFallback)
         .rateLimit(2) { it.host == baseUrlHost && it.pathSegments.first() !in STATIC_PATHS }
@@ -140,10 +145,8 @@ abstract class Comix :
 
     private suspend inline fun <reified T> readApi(url: HttpUrl, from: String): T {
         val (response, key) = callApi(url, from)
-        val encrypted = response.header("x-enc") == ENCRYPTED_BODY_VERSION
-        return response.parseAs<T> { text ->
-            if (encrypted) key.decrypt(text.parseAs<EncryptedBody>().e) else text
-        }
+        if (response.header("x-enc") != ENCRYPTED_BODY_VERSION) return response.parseAs<T>()
+        return response.use { key.decrypt(it.body.bytes()) }.parseAs<T>()
     }
 
     private suspend fun callApi(url: HttpUrl, from: String, retried: Boolean = false): Pair<Response, SiteKey> {
@@ -194,7 +197,7 @@ abstract class Comix :
         val token = getTurnstileToken(challengeUrl.toString(), turnstileKey)
         val verified = client.post(
             baseUrl.toHttpUrl().resolve(WAF_VERIFY_PATH)!!,
-            Fetch.XHR.from(challengeUrl.toString()),
+            Fetch.XHR.from(challengeUrl),
             WafVerifyRequest(token).toJsonRequestBody(),
             ensureSuccess = false,
         ).use { it.isSuccessful && it.parseAs<WafVerifyResponse>().success }
@@ -202,13 +205,13 @@ abstract class Comix :
         captchaSolves.incrementAndGet()
     }
 
-    private fun mangaApi(manga: SManga) = apiUrl.newBuilder()
+    private fun mangaApi(mangaUrl: String) = apiUrl.newBuilder()
         .addPathSegment("manga")
-        .addPathSegment(manga.url.removePrefix("/").substringBefore('-'))
+        .addPathSegment(mangaUrl.removePrefix("/").substringBefore('-'))
 
-    override suspend fun getPopularManga(page: Int) = getBrowseList(page, "score")
+    override suspend fun getPopularMangaList(page: Int) = getBrowseList(page, "score")
 
-    override suspend fun getLatestUpdates(page: Int) = getBrowseList(page, "chapter_updated_at")
+    override suspend fun getLatestMangaList(page: Int) = getBrowseList(page, "chapter_updated_at")
 
     private suspend fun getBrowseList(page: Int, order: String): MangasPage {
         val url = apiUrl.newBuilder().apply {
@@ -267,12 +270,11 @@ abstract class Comix :
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
-        if (url.host.removePrefix("www.") !in SITE_HOSTS) return null
+        if (url.host != baseUrlHost && url.host.removePrefix("www.") !in SITE_HOSTS) return null
         if (url.pathSegments.size < 2 || url.pathSegments[0] != "title") return null
 
         val mangaSlug = url.pathSegments[1].takeIf { it.substringBefore("-").isNotEmpty() } ?: return null
-        val manga = SManga.create().apply { this.url = "/$mangaSlug" }
-        return parseMangaDetails(getMangaDetail(manga))
+        return parseMangaDetails(getMangaDetail("/$mangaSlug"))
     }
 
     private fun sourceFilters() = Filters(
@@ -307,13 +309,13 @@ abstract class Comix :
         return ids
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ) = SMangaUpdate(
-        manga = { if (fetchDetails) parseMangaDetails(getMangaDetail(manga)) else manga },
+        manga = { if (fetchDetails) parseMangaDetails(getMangaDetail(manga.url)) else manga },
         chapters = { if (fetchChapters) updateChapters(manga, chapters) else chapters },
     )
 
@@ -328,10 +330,10 @@ abstract class Comix :
         val knownIds = if (fetchUntilKnown) chapters.mapNotNull { it.chapterId() }.toSet() else emptySet()
 
         val knownDates = chapters.mapNotNull { chapter ->
-            chapter.chapterId()?.let { it to chapter.date_upload }?.takeIf { it.second > 0 }
+            chapter.chapterId()?.let { it to chapter.dateUpload }?.takeIf { it.second > 0 }
         }.toMap()
         val fetched = getChapterList(manga, knownIds, refreshing = chapters.isNotEmpty()).map { it.toSChapter() }.onEach { chapter ->
-            chapter.chapterId()?.let(knownDates::get)?.let { chapter.date_upload = it }
+            chapter.chapterId()?.let(knownDates::get)?.let { chapter.dateUpload = it }
         }
         val candidates = if (fetchUntilKnown) fetched + chapters else fetched
         return selectChapters(candidates, deduplicateChapters, blockedGroups).also { selected ->
@@ -346,16 +348,18 @@ abstract class Comix :
         }
     }
 
-    private suspend fun getMangaDetail(manga: SManga): Manga = readApi<ApiResponse<Manga>>(mangaApi(manga).build(), getMangaUrl(manga)).result
+    private suspend fun getMangaDetail(mangaUrl: String): Manga = readApi<ApiResponse<Manga>>(mangaApi(mangaUrl).build(), titleUrl(mangaUrl)).result
 
     private fun parseMangaDetails(detail: Manga): SManga = detail.toSManga(baseUrl.toHttpUrl())
 
-    override fun getMangaUrl(manga: SManga): String = "$baseUrl/title${manga.url}"
+    override fun getMangaUrl(manga: SManga): String = titleUrl(manga.url)
+
+    private fun titleUrl(mangaUrl: String) = "$baseUrl/title$mangaUrl"
 
     override val supportsRelatedMangas = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
-        val url = mangaApi(manga).addPathSegment("recommended").build()
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
+        val url = mangaApi(manga.url).addPathSegment("recommended").build()
         return readApi<ApiResponse<MangaItems>>(url, getMangaUrl(manga)).result.items.map {
             it.toBasicSManga(baseUrl.toHttpUrl())
         }
@@ -391,7 +395,7 @@ abstract class Comix :
 
     private suspend fun getChapterPage(manga: SManga, page: Int, refreshing: Boolean): ChapterItems {
         if (refreshing && !hasSitePass()) chapterListPacer.waitForSlot()
-        val url = mangaApi(manga)
+        val url = mangaApi(manga.url)
             .addPathSegment("chapters")
             .addQueryParameter("page", page.toString())
             .addQueryParameter("limit", CHAPTER_PAGE_LIMIT.toString())
@@ -412,7 +416,7 @@ abstract class Comix :
             uniqueChapters
         } else {
             uniqueChapters.filter { chapter ->
-                chapter.scanlator.orEmpty().trim().lowercase() !in blockedGroups &&
+                chapter.scanlators.none { it.trim().lowercase() in blockedGroups } &&
                     chapter.groupId()?.toString() !in blockedGroups
             }
         }
@@ -425,7 +429,7 @@ abstract class Comix :
             filteredChapters
         }
 
-        return finalChapters.sortedByDescending(SChapter::chapter_number)
+        return finalChapters.sortedByDescending(SChapter::chapterNumber)
     }
 
     private fun deduplicateChapters(
@@ -433,7 +437,7 @@ abstract class Comix :
         items: List<SChapter>,
     ) {
         for (ch in items) {
-            val key = ch.chapter_number
+            val key = ch.chapterNumber
             val current = chapterMap[key]
             if (current == null) {
                 chapterMap[key] = ch
@@ -573,9 +577,10 @@ abstract class Comix :
         private const val ALT_HOSTS_FRAGMENT = "alt="
         private val STATIC_PATHS = setOf("images", "assets")
 
-        private const val ENCRYPTED_BODY_VERSION = "2"
+        private const val ENCRYPTED_BODY_VERSION = "3"
 
-        private val SITE_HOSTS = setOf("comix.to", "comix.ws")
+        private const val HUB_URL = "https://mycomix.info/"
+        private val SITE_HOSTS = setOf("comix.li", "comix.ws", "comix.st", "comix.to")
         private const val CAPTCHA_REQUIRED = "captcha_required"
         private val KEY_REFUSALS = setOf("key_retired", "invalid_token")
 

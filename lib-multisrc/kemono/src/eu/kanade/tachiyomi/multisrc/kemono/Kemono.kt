@@ -8,14 +8,14 @@ import eu.kanade.tachiyomi.multisrc.kemono.KemonoCreatorDto.Companion.serviceNam
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.applicationContext
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getIntOrNull
@@ -91,7 +91,7 @@ abstract class Kemono :
         )
         addInterceptor(::zipEntryInterceptor)
         addInterceptor(::apiAcceptInterceptor)
-        addInterceptor(::thumbnailFallbackInterceptor)
+        addInterceptor(::thumbnailInterceptor)
         addInterceptor(::adaptiveRateLimitInterceptor)
         cache(
             Cache(
@@ -218,10 +218,18 @@ abstract class Kemono :
         throw IOException("Rate limit retries exhausted")
     }
 
-    private fun thumbnailFallbackInterceptor(chain: Interceptor.Chain): Response {
+    private fun thumbnailInterceptor(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val fallbackUrl = request.url.toThumbnailUrl()
             ?: return chain.proceed(request)
+
+        // Some images in post text have no thumbnail
+        if (preferences.getBoolean(USE_LOW_RES_IMG, false)) {
+            val thumbnailResponse = chain.proceed(request.newBuilder().url(fallbackUrl).build())
+            if (thumbnailResponse.isSuccessful || thumbnailResponse.code == 429) return thumbnailResponse
+            thumbnailResponse.close()
+            return chain.proceed(request)
+        }
 
         if (!preferences.getBoolean(FALLBACK_LOW_RES_IMG, true)) {
             return chain.proceed(request)
@@ -245,6 +253,10 @@ abstract class Kemono :
         if (isFileServer && failedWithIo && fallbackResponse.isSuccessful) {
             fileServersUnreachable = true
         }
+        if (isFileServer && (failedWithIo || fileServersUnreachable) && fallbackResponse.code == 404) {
+            fallbackResponse.close()
+            throw IOException("Image server unreachable, try another network")
+        }
         return fallbackResponse
     }
 
@@ -256,9 +268,9 @@ abstract class Kemono :
         else -> null
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", getFilterList(null))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", getFilterList(null))
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", getLatestUpdatesFilterList(getTypes))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", getLatestUpdatesFilterList(getTypes))
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val isPostsMode = filters.firstInstanceOrNull<SearchModeFilter>()?.isPostsMode == true
@@ -452,7 +464,7 @@ abstract class Kemono :
 
     override val supportsRelatedMangas = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
         val segments = getMangaUrl(manga).toHttpUrl().pathSegments.filter(String::isNotEmpty)
         if (segments.size < 3 || segments[1] != "user") return emptyList()
         val (service, _, user) = segments
@@ -470,7 +482,7 @@ abstract class Kemono :
         }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -481,30 +493,32 @@ abstract class Kemono :
         val datePref = preferences.getString(POST_DATE_PREF, POST_DATE_PUBLISHED)!!
 
         if (segments.size == 5 && segments[3] == "post") {
-            return coroutineScope {
-                val creatorDeferred = if (fetchDetails) async { fetchCreatorOrNull(service, user) } else null
-                val post = fetchPost(manga.url)
-                val updatedManga = if (fetchDetails) {
-                    post.toSManga(creatorDeferred?.await()?.name ?: manga.author, baseUrl, imgUrl, iconUrl, datePref)
-                } else {
-                    manga
-                }
-                val updatedChapters = if (fetchChapters) {
-                    if (post.hasContent(includeZips)) {
-                        listOf(
-                            post.toSChapter(datePref).apply {
-                                name = "Post"
-                                chapter_number = 1f
-                            },
-                        )
+            val post = fetchPost(manga.url)
+            return SMangaUpdate(
+                manga = {
+                    if (fetchDetails) {
+                        post.toSManga(fetchCreatorOrNull(service, user)?.name ?: manga.author, baseUrl, imgUrl, iconUrl, datePref)
                     } else {
-                        emptyList()
+                        manga
                     }
-                } else {
-                    chapters
-                }
-                SMangaUpdate(updatedManga, updatedChapters)
-            }
+                },
+                chapters = {
+                    if (fetchChapters) {
+                        if (post.hasContent(includeZips)) {
+                            listOf(
+                                post.toSChapter(datePref).apply {
+                                    name = "Post"
+                                    chapterNumber = 1f
+                                },
+                            )
+                        } else {
+                            emptyList()
+                        }
+                    } else {
+                        chapters
+                    }
+                },
+            )
         }
 
         return coroutineScope {
@@ -526,6 +540,7 @@ abstract class Kemono :
                         memo + mapOf(
                             FETCHED_PAGES_MEMO to JsonPrimitive(chapterResult.fetchedPages),
                             FETCHED_DATE_MEMO to JsonPrimitive(datePref),
+                            FETCHED_VERSION_MEMO to JsonPrimitive(CHAPTER_LIST_VERSION),
                         ),
                     )
                 }
@@ -573,7 +588,10 @@ abstract class Kemono :
 
         // Once the configured pages are loaded for the current date preference, subsequent updates
         // only fetch posts newer than the newest known one; changing either setting reloads its pages.
-        val newOnly = fetchedPages == pages && fetchedDatePref == datePref && postChapters.isNotEmpty()
+        val newOnly = fetchedPages == pages &&
+            fetchedDatePref == datePref &&
+            manga.memo.getIntOrNull(FETCHED_VERSION_MEMO) == CHAPTER_LIST_VERSION &&
+            postChapters.isNotEmpty()
         val known = postChapters.mapTo(HashSet()) { it.url }
 
         val fancardsDeferred = if (showFancards) async { fetchFancardsChapter(user) } else null
@@ -617,7 +635,7 @@ abstract class Kemono :
 
         // Unique numbers stop "Skip duplicate chapters" merging posts
         finalChapters.forEachIndexed { index, chapter ->
-            chapter.chapter_number = (finalChapters.size - index).toFloat()
+            chapter.chapterNumber = (finalChapters.size - index).toFloat()
         }
 
         ChapterListResult(finalChapters, if (!newOnly) pages else null)
@@ -628,11 +646,11 @@ abstract class Kemono :
             .filter { it.isValidImage }
         if (fancards.isEmpty()) return null
 
-        return SChapter.create().apply {
-            url = "/fanbox/user/$user/fancards"
-            name = "Fancards"
-            date_upload = fancards.maxOfOrNull { it.addedDate } ?: 0L
-        }
+        return SChapter(
+            url = "/fanbox/user/$user/fancards",
+            name = "Fancards",
+            dateUpload = fancards.maxOf { it.addedDate },
+        )
     }
 
     private suspend fun fetchCreatorOrNull(service: String, user: String): KemonoCreatorDto? {
@@ -699,7 +717,9 @@ abstract class Kemono :
 
         val postData = fetchPost(chapter.url)
         val fallbackToThumbnail = preferences.getBoolean(FALLBACK_LOW_RES_IMG, true)
-        val imageUrls = postData.images.map { it.imageUrl(imgUrl, postData.hasFull, fallbackToThumbnail) }
+        // Post text comes before files on the site
+        val imageUrls = postData.contentImageUrls(baseUrl) +
+            postData.images.map { it.imageUrl(imgUrl, postData.hasFull, fallbackToThumbnail) }
         val zipImageUrls = if (includeZips) fetchZipImageUrls(postData) else emptyList()
         return (imageUrls + zipImageUrls).mapIndexed { i, imageUrl -> Page(i, imageUrl = imageUrl) }
     }
@@ -755,13 +775,8 @@ abstract class Kemono :
     }
 
     override fun getImageRequest(page: Page): Request {
-        val request = super.getImageRequest(page)
         // Page images are cached by the app; keep them out of OkHttp's cache so they don't evict /creators
-        val builder = request.newBuilder().cacheControl(NO_STORE_CACHE_CONTROL)
-        if (preferences.getBoolean(USE_LOW_RES_IMG, false)) {
-            request.url.toThumbnailUrl()?.let { builder.url(it) }
-        }
-        return builder.build()
+        return super.getImageRequest(page).newBuilder().cacheControl(NO_STORE_CACHE_CONTROL).build()
     }
 
     override fun getFilterList(data: JsonElement?): FilterList = getDefaultFilterList(getTypes)
@@ -835,6 +850,10 @@ abstract class Kemono :
 
         private const val FETCHED_PAGES_MEMO = "fetchedPages"
         private const val FETCHED_DATE_MEMO = "fetchedDatePref"
+        private const val FETCHED_VERSION_MEMO = "fetchedVersion"
+
+        // Bump when the posts that count as chapters change, so library entries reload their pages once
+        private const val CHAPTER_LIST_VERSION = 2
 
         private const val USE_LOW_RES_IMG = "USE_LOW_RES_IMG"
         private const val FALLBACK_LOW_RES_IMG = "FALLBACK_LOW_RES_IMG"

@@ -1,24 +1,22 @@
 package eu.kanade.tachiyomi.extension.vi.metruyen18sbs
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonElement
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -59,9 +57,9 @@ abstract class MeTruyen18 : KeiSource() {
         chain.proceed(request)
     }
 
-    override suspend fun getPopularManga(page: Int) = getMangaList(listUrl(page).addQueryParameter("sort", "popular").build())
+    override suspend fun getPopularMangaList(page: Int) = getMangaList(listUrl(page).addQueryParameter("sort", "popular").build())
 
-    override suspend fun getLatestUpdates(page: Int) = getMangaList(listUrl(page).addQueryParameter("sort", "updated").build())
+    override suspend fun getLatestMangaList(page: Int) = getMangaList(listUrl(page).addQueryParameter("sort", "updated").build())
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val url = listUrl(page).apply {
@@ -86,7 +84,7 @@ abstract class MeTruyen18 : KeiSource() {
         if (!isSiteUrl(url) || url.pathSegments.firstOrNull() != "truyen") return null
         val slug = url.pathSegments.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return null
         val manga = SManga.create().apply { this.url = "/truyen/$slug" }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
     private fun isSiteUrl(url: HttpUrl) = url.host.removePrefix("www.") == baseUrl.toHttpUrl().host
@@ -101,44 +99,46 @@ abstract class MeTruyen18 : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(link.absUrl("href"))
                 title = link.text()
-                thumbnail_url = card.selectFirst("a.cover-link img")?.absUrl("src")
+                thumbnailUrl = card.selectFirst("a.cover-link img")?.absUrl("src")
             }
         }
         return MangasPage(mangas, document.selectFirst("a[aria-label=Trang sau]") != null)
     }
 
     // The page has the details and the dates of the 50 newest chapters, the API has every chapter
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val page = async {
-            val url = getMangaUrl(manga).toHttpUrl().newBuilder().addQueryParameter("order", "desc").build()
-            client.get(url, Fetch.DOCUMENT).asJsoup()
-        }
-        val chapterList = async { if (fetchChapters) fetchChapterList(manga) else null }
-        val document = page.await()
+    ): SMangaUpdate {
+        val url = getMangaUrl(manga).toHttpUrl().newBuilder().addQueryParameter("order", "desc").build()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val dates = document.select(".chapter-list a[data-chapter-id]").associate {
             it.attr("data-chapter-id") to parseRelativeDate(it.selectFirst("time")?.text())
         }
-        SMangaUpdate(
-            parseDetails(document).apply { url = manga.url },
-            chapterList.await()?.map { it.toSChapter(dates[it.id.toString()] ?: 0L) } ?: chapters,
+        return SMangaUpdate(
+            manga = { parseDetails(document).apply { this.url = manga.url } },
+            chapters = {
+                if (fetchChapters) {
+                    fetchChapterList(manga).map { it.toSChapter(dates[it.id.toString()] ?: 0L) }
+                } else {
+                    chapters
+                }
+            },
         )
     }
 
     private fun parseDetails(document: Document) = SManga.create().apply {
         title = document.selectFirst(".detail-copy h1")!!.text()
-        thumbnail_url = document.selectFirst(".detail-cover img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".detail-cover img")?.absUrl("src")
         author = document.selectFirst(".detail-credits p:contains(Tác giả) strong")?.text()?.takeUnless { it in UNKNOWN_AUTHORS }
-        genre = document.select(".genre-strip a").joinToString { it.text() }.ifEmpty { null }
+        genres = document.select(".genre-strip a").map { it.text() }
         status = when (document.selectFirst(".status-pill")?.text()) {
-            "Đang tiến hành" -> SManga.ONGOING
-            "Hoàn thành" -> SManga.COMPLETED
-            "Tạm ngưng" -> SManga.ON_HIATUS
-            else -> SManga.UNKNOWN
+            "Đang tiến hành" -> SManga.Status.ONGOING
+            "Hoàn thành" -> SManga.Status.COMPLETED
+            "Tạm ngưng" -> SManga.Status.ON_HIATUS
+            else -> SManga.Status.UNKNOWN
         }
         description = MarkdownDescription.Builder()
             .rating(document.selectFirst(".detail-stats strong")?.text()?.toDoubleOrNull(), max = 5)

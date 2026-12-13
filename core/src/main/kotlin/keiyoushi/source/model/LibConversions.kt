@@ -1,0 +1,112 @@
+@file:Suppress("DEPRECATION")
+
+package keiyoushi.source.model
+
+import keiyoushi.source.internal.AppSupport
+import eu.kanade.tachiyomi.source.model.MangasPage as LibMangasPage
+import eu.kanade.tachiyomi.source.model.Page as LibPage
+import eu.kanade.tachiyomi.source.model.SChapter as LibSChapter
+import eu.kanade.tachiyomi.source.model.SManga as LibSManga
+import eu.kanade.tachiyomi.source.model.UpdateStrategy as LibUpdateStrategy
+
+internal fun SManga.toLib(): LibSManga = LibSManga.create().also {
+    it.url = url
+    it.title = title
+    it.thumbnail_url = thumbnailUrl
+    it.artist = artist
+    it.author = author
+    it.status = status.toLib()
+    it.description = description
+    if (AppSupport.genres) {
+        it.genres = genres
+    } else {
+        it.genre = genres.joinToString().ifEmpty { null }
+    }
+    it.update_strategy = updateStrategy.toLib()
+    it.memo = memo
+    it.initialized = initialized
+}
+
+internal fun LibSManga.toCore(): SManga = SManga(
+    url = url,
+    title = title,
+    thumbnailUrl = thumbnail_url,
+    artist = artist,
+    author = author,
+    status = status.toCoreStatus(),
+    description = description,
+    genres = if (AppSupport.genres) genres else genre.splitList(),
+    updateStrategy = update_strategy.toCore(),
+    memo = memo,
+    initialized = initialized,
+)
+
+internal fun SChapter.toLib(): LibSChapter = LibSChapter.create().also {
+    it.url = url
+    it.name = name
+    it.chapter_number = chapterNumber
+    if (AppSupport.scanlators) {
+        it.scanlators = scanlators
+    } else {
+        it.scanlator = scanlators.joinToString().ifEmpty { null }
+    }
+    it.date_upload = dateUpload
+    it.memo = memo
+    if (AppSupport.chapterThumbnail) it.thumbnail = thumbnail?.toLib()
+}
+
+internal fun LibSChapter.toCore(): SChapter = SChapter(
+    url = url,
+    name = name,
+    chapterNumber = chapter_number,
+    scanlators = if (AppSupport.scanlators) scanlators else scanlator.splitList(),
+    dateUpload = date_upload,
+    thumbnail = if (AppSupport.chapterThumbnail) thumbnail?.toCore() else null,
+    memo = memo,
+)
+
+internal fun Page.toLib(): LibPage = LibPage(index, url, imageUrl, null)
+
+internal fun LibPage.toCore(): Page = Page(index, url, imageUrl)
+
+internal fun MangasPage.toLib(): LibMangasPage = LibMangasPage(mangas.map { it.toLib() }, hasNextPage)
+
+internal fun LibMangasPage.toCore(): MangasPage = MangasPage(mangas.map { it.toCore() }, hasNextPage)
+
+// As the app splits a pre-1.7 joined value
+private fun String?.splitList(): List<String> = this?.split(", ")?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct().orEmpty()
+
+private fun SChapter.Thumbnail.toLib(): LibSChapter.Thumbnail = LibSChapter.Thumbnail(url, aspectRatio)
+
+private fun LibSChapter.Thumbnail.toCore(): SChapter.Thumbnail = SChapter.Thumbnail(url, aspectRatio)
+
+private fun UpdateStrategy.toLib(): LibUpdateStrategy = when (this) {
+    UpdateStrategy.ALWAYS_UPDATE -> LibUpdateStrategy.ALWAYS_UPDATE
+    UpdateStrategy.ONLY_FETCH_ONCE -> LibUpdateStrategy.ONLY_FETCH_ONCE
+}
+
+private fun LibUpdateStrategy.toCore(): UpdateStrategy = when (this) {
+    LibUpdateStrategy.ALWAYS_UPDATE -> UpdateStrategy.ALWAYS_UPDATE
+    LibUpdateStrategy.ONLY_FETCH_ONCE -> UpdateStrategy.ONLY_FETCH_ONCE
+}
+
+// The app's status values, as the lib's SManga constants define them
+private fun SManga.Status.toLib(): Int = when (this) {
+    SManga.Status.UNKNOWN -> 0
+    SManga.Status.ONGOING -> 1
+    SManga.Status.COMPLETED -> 2
+    SManga.Status.LICENSED -> 3
+    SManga.Status.PUBLISHING_FINISHED -> 4
+    SManga.Status.CANCELLED -> 5
+    SManga.Status.ON_HIATUS -> 6
+}
+
+private fun Int.toCoreStatus(): SManga.Status = when (this) {
+    1 -> SManga.Status.ONGOING
+    2 -> SManga.Status.COMPLETED
+    3 -> SManga.Status.LICENSED
+    4 -> SManga.Status.PUBLISHING_FINISHED
+    5 -> SManga.Status.CANCELLED
+    6 -> SManga.Status.ON_HIATUS
+    else -> SManga.Status.UNKNOWN
+}

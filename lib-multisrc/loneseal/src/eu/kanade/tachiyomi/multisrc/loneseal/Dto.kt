@@ -1,8 +1,8 @@
 package eu.kanade.tachiyomi.multisrc.loneseal
 
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
@@ -11,6 +11,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import org.jsoup.Jsoup
 import kotlin.time.Instant
 
@@ -35,7 +37,7 @@ class MangaDto(
     fun toSManga(mangaUrlPrefix: String) = SManga.create().apply {
         url = "$mangaUrlPrefix$slug"
         title = this@MangaDto.title.trim()
-        thumbnail_url = posterImageUrl
+        thumbnailUrl = posterImageUrl
     }
 }
 
@@ -68,7 +70,7 @@ class SeriesDetailDto(
     fun toSManga(mangaUrlPrefix: String) = SManga.create().apply {
         url = "$mangaUrlPrefix$slug"
         title = this@SeriesDetailDto.title.trim()
-        thumbnail_url = posterImageUrl
+        thumbnailUrl = posterImageUrl
         author = authorName
         artist = artistName
         description = MarkdownDescription.Builder()
@@ -79,10 +81,10 @@ class SeriesDetailDto(
             .description(synopsis?.let { Jsoup.parseBodyFragment(it).body() }, keepNewlines = true)
             .altTitles(alternativeTitles.toTitles())
             .build()
-        genre = buildList {
+        genres = buildList {
             if (primaryGenre != null) add(primaryGenre)
-            addAll(genres.map { it.name })
-        }.distinct().joinToString().ifEmpty { null }
+            addAll(this@SeriesDetailDto.genres.map { it.name })
+        }.distinct()
         status = comicStatus.parseStatus()
     }
 }
@@ -99,11 +101,11 @@ class ChapterDto(
         url = "/comic/$seriesSlug/chapter/$slug"
         name = buildString {
             if (isLocked) append("🔒 ")
-            append("Chapter ${number.toString().removeSuffix(".0")}")
+            append("Chapter ${this@ChapterDto.number.toString().removeSuffix(".0")}")
             if (includeChapterTitle && title != null && !bareChapterLabelRegex.matches(title)) append(" - $title")
         }
-        chapter_number = number
-        date_upload = Instant.tryParse(createdAt)
+        chapterNumber = this@ChapterDto.number
+        dateUpload = Instant.tryParse(createdAt)
     }
 }
 
@@ -118,9 +120,12 @@ class ChapterPagesDto(
     @SerialName("password_required") val passwordRequired: Boolean = false,
     @SerialName("is_locked") val isLocked: Boolean = false,
     @SerialName("rate_limited") val rateLimited: Boolean = false,
-    @SerialName("is_scrambled") val isScrambled: Boolean = false,
+    // Some sites send true/false, others 0/1
+    @SerialName("is_scrambled") private val scrambled: JsonPrimitive? = null,
     val pages: List<PageDto> = emptyList(),
-)
+) {
+    val isScrambled get() = scrambled?.booleanOrNull ?: (scrambled?.intOrNull == 1)
+}
 
 @Serializable
 class PageDto(
@@ -142,17 +147,17 @@ class LatestComicUpdateDto(
     fun toSManga(mangaUrlPrefix: String) = SManga.create().apply {
         url = "$mangaUrlPrefix$seriesSlug"
         title = seriesTitle.trim()
-        thumbnail_url = posterImageUrl
+        thumbnailUrl = posterImageUrl
     }
 }
 
 private val bareChapterLabelRegex = """ch\w*\.?\s*[\d.]+""".toRegex(RegexOption.IGNORE_CASE)
 
 private fun String?.parseStatus() = when (this?.lowercase()) {
-    "ongoing" -> SManga.ONGOING
-    "completed" -> SManga.COMPLETED
-    "hiatus" -> SManga.ON_HIATUS
-    else -> SManga.UNKNOWN
+    "ongoing" -> SManga.Status.ONGOING
+    "completed" -> SManga.Status.COMPLETED
+    "hiatus" -> SManga.Status.ON_HIATUS
+    else -> SManga.Status.UNKNOWN
 }
 
 // Some sites send the list as a JSON-encoded string

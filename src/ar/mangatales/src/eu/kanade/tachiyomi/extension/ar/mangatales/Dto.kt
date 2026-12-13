@@ -1,7 +1,7 @@
 package eu.kanade.tachiyomi.extension.ar.mangatales
 
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
@@ -37,7 +37,7 @@ class BrowseManga(
     fun toSManga() = SManga.create().apply {
         url = "/mangas/$id"
         title = this@BrowseManga.title
-        thumbnail_url = cover?.let { source.createThumbnail(id.toString(), cover) }
+        thumbnailUrl = cover?.let { source.createThumbnail(id.toString(), cover) }
     }
 }
 
@@ -73,19 +73,19 @@ class Manga(
     context(source: MangaTales)
     fun toSManga() = SManga.create().apply {
         title = this@Manga.title
-        thumbnail_url = cover?.let { source.createThumbnail(id.toString(), cover) }
+        thumbnailUrl = cover?.let { source.createThumbnail(id.toString(), cover) }
         artist = artists.joinToString { it.name }
         author = authors.joinToString { it.name }
         status = when (this@Manga.status) {
-            2 -> SManga.ONGOING
-            3 -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
+            2 -> SManga.Status.ONGOING
+            3 -> SManga.Status.COMPLETED
+            else -> SManga.Status.UNKNOWN
         }
-        genre = buildList {
+        genres = buildList {
             type.title?.let { add(it) }
             add(type.name)
             categories.forEach { add(it.name) }
-        }.joinToString()
+        }
         description = buildString {
             summary.orEmpty()
                 .ifEmpty { "لم يتم اضافة قصة بعد" }
@@ -135,12 +135,12 @@ class ChapterRelease(
 ) {
     fun toSChapter() = SChapter.create().apply {
         url = "/r/$id"
-        chapter_number = chapter.float
-        date_upload = Instant.parseOrNull(createdAt)?.toEpochMilliseconds() ?: 0L
-        scanlator = teamName
+        chapterNumber = chapter.float
+        dateUpload = Instant.parseOrNull(createdAt)?.toEpochMilliseconds() ?: 0L
+        scanlators = listOf(teamName)
 
         val chapterName = title.let { if (it.trim() != "") " - $it" else "" }
-        name = "${chapter_number.let { if (it % 1 > 0) it else it.toInt() }}$chapterName"
+        name = "${chapterNumber.let { if (it % 1 > 0) it else it.toInt() }}$chapterName"
     }
 }
 

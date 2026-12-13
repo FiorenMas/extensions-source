@@ -7,23 +7,21 @@ import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.network.Fetch
 import keiyoushi.network.XorInterceptor
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.string
 import keiyoushi.utils.toJsonElement
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
@@ -81,9 +79,9 @@ abstract class InkStory :
         return MangasPage(catalogue.books.map { it.toSManga(titleLanguage) }, page * PAGE_SIZE < catalogue.total)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = catalogue(CatalogueInput(PAGE_SIZE, page - 1, sort = "viewsCount", orderBy = "desc", readingRestriction = READING_RESTRICTIONS), page)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = catalogue(CatalogueInput(PAGE_SIZE, page - 1, sort = "viewsCount", orderBy = "desc", readingRestriction = READING_RESTRICTIONS), page)
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = catalogue(CatalogueInput(PAGE_SIZE, page - 1, sort = "latestChapterAt", orderBy = "desc", readingRestriction = READING_RESTRICTIONS), page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = catalogue(CatalogueInput(PAGE_SIZE, page - 1, sort = "latestChapterAt", orderBy = "desc", readingRestriction = READING_RESTRICTIONS), page)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val sort = filters.firstInstanceOrNull<SortFilter>()
@@ -124,20 +122,20 @@ abstract class InkStory :
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/content/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    private suspend fun getDetails(manga: SManga): SManga = (getBook(manga.url) ?: throw Exception(NOT_FOUND)).toSMangaDetails(prefTitleLanguage)
+
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
+    ): SMangaUpdate {
         val bookId = manga.memo["id"]?.string
-        val details = async {
-            if (fetchDetails || bookId == null) (getBook(manga.url) ?: throw Exception(NOT_FOUND)).toSMangaDetails(prefTitleLanguage) else null
-        }
-        val chapterList = async {
-            if (fetchChapters) getChapters(manga.url, bookId ?: details.await()!!.memo["id"]!!.string) else chapters
-        }
-        SMangaUpdate(details.await() ?: manga, chapterList.await())
+        val resolved = if (fetchChapters && bookId == null) getDetails(manga) else null
+        return SMangaUpdate(
+            manga = { resolved ?: if (fetchDetails) getDetails(manga) else manga },
+            chapters = { if (fetchChapters) getChapters(manga.url, bookId ?: resolved!!.memo["id"]!!.string) else chapters },
+        )
     }
 
     private suspend fun getChapters(slug: String, bookId: String): List<SChapter> {
@@ -157,7 +155,7 @@ abstract class InkStory :
         val list = shown.map { it.toSChapter(slug) }
         if (!prefDelay) return list
         val hideAfter = Clock.System.now().minus(4.days).toEpochMilliseconds()
-        return list.filter { it.date_upload <= hideAfter }
+        return list.filter { it.dateUpload <= hideAfter }
     }
 
     private fun ChapterDto.groups() = publisherNames.orEmpty().split(',').map { it.trim().lowercase() }
@@ -166,7 +164,7 @@ abstract class InkStory :
 
     override val supportsRelatedMangas = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
         val bookId = manga.memo["id"]?.string ?: (getBook(manga.url) ?: throw Exception(NOT_FOUND)).id
         val input = CatalogueInput(RELATED_SIZE, 0, relatedBookId = bookId)
         val titleLanguage = prefTitleLanguage

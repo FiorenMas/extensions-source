@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "ProComic"
-    versionCode = 12
+    versionCode = 13
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         baseUrl = "https://procomic.pro"

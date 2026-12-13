@@ -6,12 +6,11 @@ plugins {
 
 keiyoushi {
     name = "Blossom Scans"
-    versionCode = 2
+    versionCode = 3
     contentWarning = ContentWarning.SAFE
-    libVersion = "1.6"
 
     source {
-        baseUrl = "https://blossom-scans.com"
+        baseUrl = "https://blossom-scans.fr"
         lang = "fr"
     }
 

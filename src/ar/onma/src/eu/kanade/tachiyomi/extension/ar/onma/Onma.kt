@@ -1,8 +1,8 @@
 package eu.kanade.tachiyomi.extension.ar.onma
 
 import eu.kanade.tachiyomi.multisrc.mmrcms.MMRCMS
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
+import keiyoushi.source.model.SManga
 import keiyoushi.utils.textOrNull
 import org.jsoup.nodes.Document
 
@@ -20,13 +20,13 @@ abstract class Onma : MMRCMS() {
 
                 in detailArtist -> artist = element.selectFirst("div.text")?.textOrNull()
 
-                in detailGenre -> genre = element.select("div.text a").joinToString { it.text() }.ifEmpty { null }
+                in detailGenre -> genres = element.select("div.text a").map { it.text() }
 
                 in detailStatus -> status = when (element.selectFirst("div.text")?.text()) {
-                    in detailStatusComplete -> SManga.COMPLETED
-                    in detailStatusOngoing -> SManga.ONGOING
-                    in detailStatusDropped -> SManga.CANCELLED
-                    else -> SManga.UNKNOWN
+                    in detailStatusComplete -> SManga.Status.COMPLETED
+                    in detailStatusOngoing -> SManga.Status.ONGOING
+                    in detailStatusDropped -> SManga.Status.CANCELLED
+                    else -> SManga.Status.UNKNOWN
                 }
             }
         }

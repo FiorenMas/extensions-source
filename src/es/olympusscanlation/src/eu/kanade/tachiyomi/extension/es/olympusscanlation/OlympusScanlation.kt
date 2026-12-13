@@ -2,23 +2,21 @@ package eu.kanade.tachiyomi.extension.es.olympusscanlation
 
 import android.content.SharedPreferences
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferences
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.toJsonString
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
@@ -67,7 +65,7 @@ abstract class OlympusScanlation : KeiSource() {
         preferences.slugMap += newSlugMap
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         fetchSeriesList()
         val result = client.get("$baseUrl/api/rankings?page=$page&period=total_ranking", Fetch.XHR).parseAs<RankingDto>()
         val slugMap = preferences.slugMap.toMutableMap()
@@ -81,7 +79,7 @@ abstract class OlympusScanlation : KeiSource() {
         return MangasPage(mangaList, hasNextPage = result.hasNextPage())
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         fetchSeriesList()
         val result = client.get("$baseUrl/api/new-chapters?page=$page", Fetch.XHR).parseAs<NewChaptersDto>()
         val slugMap = preferences.slugMap.toMutableMap()
@@ -134,7 +132,7 @@ abstract class OlympusScanlation : KeiSource() {
         return manga.toSMangaDetails()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -144,20 +142,19 @@ abstract class OlympusScanlation : KeiSource() {
         val mangaId = manga.url
         val slug = preferences.slugMap[mangaId.toInt()]!!
 
-        return coroutineScope {
-            val details = async {
+        return SMangaUpdate(
+            manga = {
                 if (fetchDetails) {
                     client.get("$baseUrl/api/series/$slug?type=comic", Fetch.XHR)
                         .parseAs<MangaDetailDto>().data.toSMangaDetails()
                 } else {
                     manga
                 }
-            }
-            val chapterList = async {
+            },
+            chapters = {
                 if (fetchChapters) fetchChapterList(slug, mangaId) else chapters
-            }
-            SMangaUpdate(details.await(), chapterList.await())
-        }
+            },
+        )
     }
 
     private suspend fun fetchChapterList(mangaSlug: String, mangaId: String): List<SChapter> {

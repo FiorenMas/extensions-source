@@ -5,8 +5,8 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.multisrc.madara.Madara
 import eu.kanade.tachiyomi.source.ConfigurableSource
-import eu.kanade.tachiyomi.source.model.SChapter
 import keiyoushi.annotation.Source
+import keiyoushi.source.model.SChapter
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.getPreferencesLazy
 import org.jsoup.nodes.Document
@@ -16,6 +16,7 @@ abstract class RubyComics :
     Madara(),
     ConfigurableSource {
 
+    override val ajaxTemplate = "wp-manga/content/content-archive"
     override val chapterMode = ChapterMode.MangaAjax
     override val mangaDetailsSelectorDescription = "div.description-summary div.limit-html"
 
